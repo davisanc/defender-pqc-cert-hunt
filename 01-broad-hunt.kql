@@ -1,0 +1,14 @@
+// Step 1: broad hunt
+// Every RSA certificate below 3072 bits and every ECDSA P-256 certificate on onboarded devices.
+// Run in Microsoft Defender > Hunting > Advanced hunting, time range: Last 30 days.
+// Expect noise: trusted roots and vendor code-signing certificates dominate the raw result.
+
+DeviceTvmCertificateInfo
+| extend KeySizeInt = toint(KeySize)
+| where (SignatureAlgorithm contains "RSA" and KeySizeInt between (1 .. 3071))
+     or (SignatureAlgorithm contains "ECDSA" and KeySizeInt == 256)
+| join kind=leftouter (DeviceInfo | where Timestamp > ago(30d)
+    | summarize arg_max(Timestamp, DeviceName) by DeviceId) on DeviceId
+| project DeviceName, FriendlyName, IssuedTo, IssuedBy, SignatureAlgorithm, KeySize,
+          ExpirationDate, Path, Thumbprint
+| order by DeviceName asc

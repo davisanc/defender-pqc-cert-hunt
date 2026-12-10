@@ -1,0 +1,13 @@
+// Step 2: certificate stores
+// Path looks like: Microsoft.PowerShell.Security\Certificate::LocalMachine\CA\<thumbprint>
+// The part after LocalMachine\ or CurrentUser\ is the store:
+//   Root, AuthRoot  -> trusted roots (operating system)
+//   CA              -> cached intermediates (usually a public CA)
+//   My              -> the machine's or user's own certificates (often yours)
+//   Disallowed      -> certificates Windows has blocked
+// If Store comes back empty, run: DeviceTvmCertificateInfo | take 20  and check the Path format.
+
+DeviceTvmCertificateInfo
+| extend Store = extract(@"::(LocalMachine|CurrentUser)\\([^\\]+)\\", 2, Path)
+| summarize Certificates = dcount(Thumbprint), Devices = dcount(DeviceId) by Store
+| order by Certificates desc

@@ -1,0 +1,43 @@
+// Step 4: the actionable list
+// Keeps only certificates that are yours (or unclassified), one row per certificate,
+// with device count, example device names, expiry and a suggested action. Export to CSV.
+// Use the same MyOrgCAs list as in 03-ownership-triage.kql.
+// If ExpiresOn is empty for every row, the date didn't parse: read ExpirationDate instead.
+
+let MyOrgCAs = dynamic(["<Your Issuing CA name>", "<Your Root CA name>"]);
+DeviceTvmCertificateInfo
+| extend KeySizeInt = toint(KeySize),
+         Subject = tostring(IssuedTo.CommonName),
+         Issuer  = tostring(IssuedBy.CommonName),
+         Usage   = tostring(ExtendedKeyUsage),
+         Store   = extract(@"::(LocalMachine|CurrentUser)\\([^\\]+)\\", 2, Path),
+         ExpiresOn = todatetime(ExpirationDate)
+| where (SignatureAlgorithm contains "RSA" and KeySizeInt between (1 .. 3071))
+     or (SignatureAlgorithm contains "ECDSA" and KeySizeInt == 256)
+| extend Owner = case(
+    Issuer in~ (MyOrgCAs) or Subject in~ (MyOrgCAs),                  "Customer: internal PKI",
+    Store in~ ("Root", "AuthRoot", "Disallowed") or Subject == Issuer, "Platform",
+    Issuer startswith "Microsoft" or Subject startswith "Microsoft",   "Microsoft",
+    Issuer startswith "MS-Organization"
+      or (isempty(Issuer) and Subject matches regex @"^[0-9a-fA-F-]{36}$"), "Microsoft",
+    Issuer startswith "Commercial Cloud" or Subject startswith "CCME"
+      or Issuer == "ameroot" or Subject == "RDSAGENT.WVD",            "Microsoft",
+    Issuer has "msappproxy",                                           "Customer: App Proxy connector",
+    Store =~ "CA",                                                     "Public CA",
+    Store =~ "My",                                                     "Customer: review",
+    "Unclassified: review")
+| where Owner startswith "Customer" or Owner startswith "Unclassified"
+| summarize Devices = dcount(DeviceId), DeviceIds = make_set(DeviceId, 10), ExpiresOn = max(ExpiresOn)
+    by Owner, Subject, Issuer, SignatureAlgorithm, KeySize, Store, Usage, Thumbprint
+| extend Action = case(
+    isnull(ExpiresOn),                        "Check expiry date",
+    ExpiresOn < now(),                        "Expired: remove, then confirm what replaced it",
+    Owner == "Customer: internal PKI",        "Plan a new CA hierarchy (RSA-3072 or P-384, then PQC)",
+    Owner == "Customer: App Proxy connector", "Check the connector is healthy",
+                                              "Replace at renewal with RSA-3072 or ECDSA P-384")
+| mv-expand DeviceId = DeviceIds to typeof(string)
+| join kind=leftouter (DeviceInfo | where Timestamp > ago(30d)
+    | summarize arg_max(Timestamp, DeviceName) by DeviceId) on DeviceId
+| summarize ExampleDevices = make_set(DeviceName, 10)
+    by Owner, Action, Subject, Issuer, SignatureAlgorithm, KeySize, Store, Usage, Devices, ExpiresOn, Thumbprint
+| order by Owner asc, Devices desc

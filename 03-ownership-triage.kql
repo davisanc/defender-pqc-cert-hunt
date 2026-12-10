@@ -1,0 +1,27 @@
+// Step 3: ownership triage
+// Labels every weak certificate by who has to replace it, then counts them.
+// FIRST: replace the placeholder names in MyOrgCAs with your internal CA names.
+// Patterns come from one lab tenant: review "Customer: review" and "Unclassified" rows by hand.
+
+let MyOrgCAs = dynamic(["<Your Issuing CA name>", "<Your Root CA name>"]);
+DeviceTvmCertificateInfo
+| extend KeySizeInt = toint(KeySize),
+         Subject = tostring(IssuedTo.CommonName),
+         Issuer  = tostring(IssuedBy.CommonName),
+         Store   = extract(@"::(LocalMachine|CurrentUser)\\([^\\]+)\\", 2, Path)
+| where (SignatureAlgorithm contains "RSA" and KeySizeInt between (1 .. 3071))
+     or (SignatureAlgorithm contains "ECDSA" and KeySizeInt == 256)
+| extend Owner = case(
+    Issuer in~ (MyOrgCAs) or Subject in~ (MyOrgCAs),                  "Customer: internal PKI",
+    Store in~ ("Root", "AuthRoot", "Disallowed") or Subject == Issuer, "Platform: OS trust store",
+    Issuer startswith "Microsoft" or Subject startswith "Microsoft",   "Microsoft: software signing",
+    Issuer startswith "MS-Organization"
+      or (isempty(Issuer) and Subject matches regex @"^[0-9a-fA-F-]{36}$"), "Microsoft: Entra device identity",
+    Issuer startswith "Commercial Cloud" or Subject startswith "CCME"
+      or Issuer == "ameroot" or Subject == "RDSAGENT.WVD",            "Microsoft: Windows 365 / AVD",
+    Issuer has "msappproxy",                                           "Customer: App Proxy connector",
+    Store =~ "CA",                                                     "Public CA: cached intermediate",
+    Store =~ "My",                                                     "Customer: review",
+    "Unclassified: review")
+| summarize Certificates = dcount(Thumbprint), Devices = dcount(DeviceId) by Owner
+| order by Certificates desc
